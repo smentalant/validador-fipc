@@ -1,5 +1,5 @@
 """Conector base para OneDrive/SharePoint con Microsoft Graph.
-Se usa en una segunda fase, cuando ya esté funcionando la carga manual por ZIP.
+Fase 2: se activa cuando el aplicativo manual por ZIP esté validado.
 """
 from pathlib import Path
 import os

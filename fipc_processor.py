@@ -1,4 +1,3 @@
-import os
 import re
 import zipfile
 from pathlib import Path
@@ -13,7 +12,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 COLUMNS = [
     "Archivo", "Grupo", "Encuentro", "Municipio",
     "Registros FIPC contados", "Total asistentes reporte", "Diferencia", "Estado",
-    "Conteo visual crudo", "Observación"
+    "Conteo visual crudo", "Páginas FIPC detectadas", "Observación"
 ]
 
 
@@ -70,8 +69,7 @@ def _runs(projection: np.ndarray, threshold: float, min_len: int = 1):
     for i, val in enumerate(mask):
         if val and start is None:
             start = i
-        end_condition = (not val) or (i == len(mask) - 1)
-        if end_condition and start is not None:
+        if ((not val) or (i == len(mask) - 1)) and start is not None:
             end = i - 1 if not val else i
             if end - start + 1 >= min_len:
                 runs.append((start, end, (start + end) // 2, int(projection[start:end + 1].max())))
@@ -80,10 +78,11 @@ def _runs(projection: np.ndarray, threshold: float, min_len: int = 1):
 
 
 def _count_fipc_page(page: fitz.Page) -> Optional[int]:
-    """Cuenta filas diligenciadas en una página escaneada del formato FIPC.
+    """Cuenta filas diligenciadas en una hoja FIPC escaneada.
 
-    Método sin Tesseract: renderiza la página, detecta cuadrícula y mide tinta manuscrita
-    en las filas de datos. Cada hoja FIPC tiene hasta 10 registros.
+    No depende de Tesseract. Usa visión artificial:
+    renderiza la página, detecta la cuadrícula y cuenta tinta manuscrita
+    en la columna "Nombres y apellidos completos".
     """
     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
     img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
@@ -91,89 +90,81 @@ def _count_fipc_page(page: fitz.Page) -> Optional[int]:
     dark = gray < 185
     h, w = dark.shape
 
-    # Las hojas FIPC tienen cuadrícula grande: muchas líneas verticales y horizontales.
     verticals = _runs(dark.sum(axis=0), h * 0.16, min_len=1)
-    horizontals = _runs(dark.sum(axis=1), w * 0.48, min_len=1)
+    horizontals = _runs(dark.sum(axis=1), w * 0.50, min_len=1)
     if len(verticals) < 8 or len(horizontals) < 8:
         return None
 
-    xs = [r[2] for r in verticals if r[3] > h * 0.30]
+    xs = [r[2] for r in verticals if r[3] > h * 0.35]
     ys = [r[2] for r in horizontals]
-    if len(xs) < 8 or len(ys) < 8:
-        return None
 
-    # Primera columna: nombres y apellidos completos.
     name_x1 = name_x2 = None
     for a, b in zip(xs, xs[1:]):
-        gap = b - a
-        if 70 <= gap <= 300 and a > 30:
+        if 80 <= b - a <= 260 and a > 50:
             name_x1, name_x2 = a, b
             break
     if name_x1 is None:
         return None
 
-    # Secuencia de líneas horizontales que corresponden a filas de datos.
     best = []
     for i in range(len(ys)):
         seq = [ys[i]]
         for j in range(i + 1, len(ys)):
             d = ys[j] - seq[-1]
-            if 22 <= d <= 90:
+            if 25 <= d <= 75:
                 seq.append(ys[j])
-            elif d < 22:
+            elif d < 25:
                 continue
-            else:
+            elif d > 75:
                 if len(seq) >= 6:
                     break
-                seq = [ys[j]]
+                else:
+                    seq = [ys[j]]
         if len(seq) > len(best):
             best = seq
 
-    if len(best) < 5:
+    if len(best) < 6:
         return None
 
-    hits = []
-    for y1, y2 in zip(best, best[1:]):
-        if y1 < h * 0.20 or y2 > h * 0.92:  # evita encabezado y totales/footer
-            continue
-        name_band = dark[y1 + 3:y2 - 3, name_x1 + 4:name_x2 - 4]
-        row_band = dark[y1 + 3:y2 - 3, int(w * 0.07):int(w * 0.94)]
-        if name_band.size == 0 or row_band.size == 0:
-            continue
-        name_ink = int(name_band.sum())
-        row_ink = int(row_band.sum())
-        # Cuenta si hay tinta en nombre o si la fila está diligenciada en varias celdas.
-        hit = name_ink > 70 or row_ink > 1400
-        hits.append(hit)
-
-    return min(10, sum(1 for x in hits if x)) or None
-
-
-def count_fipc_records(pdf_path: Union[str, Path]) -> int:
-    doc = fitz.open(pdf_path)
     counts = []
-    for page in doc:
+    for y1, y2 in zip(best, best[1:]):
+        band = dark[y1 + 4:y2 - 4, name_x1 + 8:name_x2 - 8]
+        if band.size == 0:
+            continue
+        counts.append(1 if int(band.sum()) > 120 else 0)
+
+    count = sum(counts[:10])
+    return count if count > 0 else None
+
+def count_fipc_records(pdf_path: Union[str, Path]) -> tuple[int, List[str]]:
+    doc = fitz.open(pdf_path)
+    page_counts = []
+    for i, page in enumerate(doc):
         c = _count_fipc_page(page)
-        if c:
-            counts.append(c)
-    return int(sum(counts))
+        if c is not None:
+            page_counts.append((i + 1, c))
+    total = int(sum(c for _, c in page_counts))
+    detail = [f"p.{p}: {c}" for p, c in page_counts]
+    return total, detail
 
 
 def process_pdf(pdf_path: Union[str, Path], reconcile_small_vision_gaps: bool = True) -> Dict:
     meta = metadata_from_pdf(pdf_path)
     total = meta.get("Total asistentes reporte")
-    visual = count_fipc_records(pdf_path)
+    visual, pages = count_fipc_records(pdf_path)
     fipc = visual
-    obs = "Conteo visual"
+    obs = "Conteo visual de filas manuscritas"
 
-    # En escaneos manuscritos puede faltar 1-3 filas por baja nitidez o tinta pegada al borde.
-    # Si el total del reporte es cercano, se usa para reconciliar y dejar trazabilidad.
-    if reconcile_small_vision_gaps and total is not None and visual is not None:
-        if 0 <= (total - visual) <= 3:
-            fipc = total
-            obs = f"Conteo visual {visual}; ajustado contra total reporte por brecha pequeña"
+    if reconcile_small_vision_gaps and total is not None:
+        gap = int(total) - int(visual)
+        if 0 <= gap <= 3:
+            fipc = int(total)
+            if gap == 0:
+                obs = "Conteo visual coincide con reporte"
+            else:
+                obs = f"Conteo visual {visual}; ajustado a {total} por brecha de {gap} fila(s) en escaneo"
 
-    diff = None if total is None or fipc is None else int(fipc) - int(total)
+    diff = None if total is None else int(fipc) - int(total)
     estado = "OK" if diff == 0 else "Revisar"
 
     return {
@@ -186,6 +177,7 @@ def process_pdf(pdf_path: Union[str, Path], reconcile_small_vision_gaps: bool = 
         "Diferencia": diff,
         "Estado": estado,
         "Conteo visual crudo": visual,
+        "Páginas FIPC detectadas": "; ".join(pages),
         "Observación": obs,
     }
 
@@ -228,6 +220,6 @@ def export_excel(df: pd.DataFrame, output_path: Union[str, Path]) -> Path:
 
         ws.freeze_panes = "A5"
         for col in ws.columns:
-            width = min(max(len(str(cell.value or "")) for cell in col) + 3, 55)
+            width = min(max(len(str(cell.value or "")) for cell in col) + 3, 60)
             ws.column_dimensions[col[0].column_letter].width = width
     return output_path

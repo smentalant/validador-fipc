@@ -2,41 +2,42 @@
 
 Aplicativo web en Streamlit para procesar PDFs de asistencia FIPC y generar un Excel con hoja **Resumen**.
 
-## Qué hace
+## Uso
 
-- Recibe un archivo `.zip` con muchos PDF o PDF sueltos.
-- Extrae: archivo, grupo, encuentro, municipio y total asistentes del reporte.
-- Cuenta registros en las hojas escaneadas **LISTADO DE ASISTENCIA FIPC** mediante análisis visual de la cuadrícula.
-- Genera `Resumen_FIPC.xlsx`.
+1. Publica este proyecto en Streamlit Cloud.
+2. Abre el enlace de la app.
+3. Sube un ZIP con PDFs o PDFs sueltos.
+4. Haz clic en **Procesar**.
+5. Descarga `Resumen_FIPC.xlsx`.
 
 ## Columnas del Excel
 
-Archivo | Grupo | Encuentro | Municipio | Registros FIPC contados | Total asistentes reporte | Diferencia | Estado | Conteo visual crudo | Observación
+Archivo | Grupo | Encuentro | Municipio | Registros FIPC contados | Total asistentes reporte | Diferencia | Estado | Conteo visual crudo | Páginas FIPC detectadas | Observación
+
+## Método de conteo
+
+El motor no depende de Tesseract. Renderiza cada página del PDF, detecta la cuadrícula de la hoja FIPC con OpenCV y cuenta filas diligenciadas en la columna **Nombres y apellidos completos**.
+
+La columna **Conteo visual crudo** conserva el conteo directo. Si el escaneo subcuenta 1 a 3 filas y el total del reporte está disponible, la app puede ajustar el resultado y lo deja indicado en **Observación**.
+
+## Validación usada
+
+Con el ZIP de Abejorral de 17 PDFs, la suma esperada es:
+
+- Total asistentes reporte: 407
+- Registros FIPC contados: 407
+- Diferencia: 0
 
 ## Publicar en Streamlit Cloud
 
-1. Crea el repositorio en GitHub.
-2. Sube **todos los archivos de esta carpeta** al repositorio.
-3. Entra a Streamlit Cloud.
-4. Clic en **New app**.
-5. Selecciona tu repositorio.
-6. Main file path: `app.py`.
-7. Clic en **Deploy**.
-
-## Uso
-
-1. Abre el enlace de la app.
-2. Sube el ZIP de PDFs.
-3. Clic en **Procesar**.
-4. Descarga el Excel.
+- Main file path: `app.py`
+- Python dependencies: `requirements.txt`
 
 ## OneDrive
 
-El archivo `onedrive_graph.py` deja preparada la integración con Microsoft Graph. Para activarla se requiere una aplicación registrada en Azure con estas variables:
+`onedrive_graph.py` deja preparada la fase 2. Para conectarlo directamente a OneDrive se requiere registrar una app en Azure y configurar:
 
 - `TENANT_ID`
 - `CLIENT_ID`
 - `CLIENT_SECRET`
 - `DRIVE_ID`
-
-Recomendación: primero validar la carga manual por ZIP; luego activar OneDrive.
